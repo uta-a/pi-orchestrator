@@ -1,0 +1,38 @@
+{
+  "name": "pi-orchestrator",
+  "version": "0.1.0",
+  "description": "Autonomous orchestration plugin for Pi: Main Planner, parallel Executor subagents, and Adversarial Reviewer / Gate",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uta-a/pi-orchestrator.git"
+  },
+  "homepage": "https://github.com/uta-a/pi-orchestrator#readme",
+  "bugs": {
+    "url": "https://github.com/uta-a/pi-orchestrator/issues"
+  },
+  "keywords": ["pi-package", "orchestrator", "subagents", "adversarial-review", "planner", "executor"],
+  "files": ["src", "README.md"],
+  "pi": {
+    "extensions": ["./src/index.ts"]
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "^1.9.0",
+    "@earendil-works/pi-tui": "*",
+    "@types/node": "^24.0.0",
+    "typebox": "*",
+    "typescript": "^5.9.0"
+  }
+}
