@@ -102,7 +102,7 @@ const executorTaskSchema = Type.Object(
 				{ description: "Optional thinking effort override for this task." },
 			),
 		),
-		max_turns: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "Optional turn cap override." })),
+		max_turns: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, description: "Optional turn cap override." })),
 	},
 	{ additionalProperties: false },
 );

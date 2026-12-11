@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { DEFAULT_CONFIG, normalizeConfig } from "../src/settings.ts";
 import type { DispatchDetails, PlanReviewDetails } from "../src/state.ts";
 import { createHarness, makeModel, makeVirtualModelEntry, textReply, toolCallReply } from "./helpers.ts";
 
@@ -340,5 +341,44 @@ describe("pi-orchestrator virtual model & end-to-end flow", () => {
 		const notice = h.notices.at(-1)?.text ?? "";
 		assert.ok(notice.includes("Loaded agents"));
 		assert.ok(notice.includes("security-auditor"));
+	});
+
+	it("uses expanded turn/tool-call limits and lets reviewer exceed the old 16/20 hardcoded cap", async () => {
+		assert.equal(DEFAULT_CONFIG.maxTurnsPerExecutor, 40);
+		assert.equal(DEFAULT_CONFIG.maxTurnsPerReviewer, 20);
+		assert.equal(DEFAULT_CONFIG.maxToolCallsPerTask, 100);
+
+		const clamped = normalizeConfig({
+			maxTurnsPerExecutor: 180,
+			maxTurnsPerReviewer: 80,
+			maxToolCallsPerTask: 400,
+		});
+		assert.equal(clamped.maxTurnsPerExecutor, 180);
+		assert.equal(clamped.maxTurnsPerReviewer, 80);
+		assert.equal(clamped.maxToolCallsPerTask, 400);
+
+		let reviewReads = 0;
+		const h = createHarness({
+			config: { maxTurnsPerReviewer: 25, maxToolCallsPerTask: 30 },
+			onStream() {
+				if (reviewReads < 18) {
+					reviewReads++;
+					return toolCallReply("read", { path: `src/file-${reviewReads}.ts` });
+				}
+				return textReply(
+					'```json\n{"verdict":"APPROVED","summary":"Verified all 18 files.","findings":[],"requiredChanges":[]}\n```',
+				);
+			},
+		});
+
+		const planRes = await h.callTool("orchestrator_review_plan", {
+			goal: "Large refactor",
+			plan: "Refactor 18 files safely.",
+			target_files: ["src/a.ts"],
+			verification: "npm test",
+		});
+		const planDetails = planRes.details as PlanReviewDetails;
+		assert.equal(reviewReads, 18);
+		assert.equal(planDetails.review.verdict, "APPROVED");
 	});
 });
