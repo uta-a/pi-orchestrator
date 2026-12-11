@@ -59,10 +59,14 @@ const DESTRUCTIVE_COMMAND_PATTERNS: Array<{ pattern: RegExp; reason: string }> =
 
 /**
  * Shell patterns that indicate mutation/write operations (disallowed for read-only Main/Reviewer).
+ * Checked against the quote-stripped command so regex literals like `grep "a > b"` are not false-flagged.
  */
-const MUTATING_SHELL_PATTERNS: RegExp[] = [
+const REDIRECT_OR_PIPE_MUTATION_PATTERNS: RegExp[] = [
 	/(?:^|[^0-9&])>>?(?!\s*&|\s*\/dev\/null\b|\s*\$null\b)/,
 	/\|\s*tee\b/i,
+];
+
+const MUTATING_SHELL_PATTERNS: RegExp[] = [
 	/\b(?:rm|rmdir|mv|cp|mkdir|touch|chmod|chown|chgrp|ln|truncate|dd|install|patch)\b/i,
 	/\b(?:Set-Content|Add-Content|Out-File|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|Clear-Content|ni|ri|mi|cpi|rni|sc|ac)\b/i,
 	/\bgit\s+(?:add|commit|push|pull|merge|rebase|cherry-pick|reset|revert|checkout|switch|restore|clean|stash\s+(?:push|pop|apply|drop|clear)|apply|am|branch\s+-[dDmM]|tag\s+-[da])\b/i,
@@ -85,11 +89,117 @@ const READ_ONLY_COMMAND_PREFIXES: RegExp[] = [
 	/^gh\s+(?:issue|pr|repo|run|release)\s+(?:list|view|status|diff|checks)\b/i,
 ];
 
-function splitShellSegments(command: string): string[] {
-	return command
-		.split(/(?:&&|\|\||;|\r?\n)/)
-		.map((part) => part.trim())
-		.filter(Boolean);
+/**
+ * Replaces single- and double-quoted string bodies with spaces so syntax checks
+ * (like `>` redirects or `| tee`) only inspect unquoted shell syntax.
+ * Returns `null` on unclosed quotes (fail closed).
+ */
+function stripQuotedLiterals(command: string): string | null {
+	let out = "";
+	let quote: "'" | '"' | null = null;
+
+	for (let i = 0; i < command.length; i++) {
+		const ch = command[i];
+		if (quote === "'") {
+			if (ch === "'") quote = null;
+			out += " ";
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === "\\" && i + 1 < command.length) {
+				out += "  ";
+				i++;
+				continue;
+			}
+			if (ch === '"') quote = null;
+			out += " ";
+			continue;
+		}
+		if (ch === "\\" && i + 1 < command.length) {
+			out += ch + command[i + 1];
+			i++;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			out += " ";
+			continue;
+		}
+		out += ch;
+	}
+
+	return quote === null ? out : null;
+}
+
+/**
+ * Splits a shell command on segment separators (`&&`, `||`, `;`, newline) or pipe (`|`)
+ * only when outside single/double quotes and backslash escapes.
+ * Returns `null` on unclosed quotes (fail closed).
+ */
+function splitOutsideQuotes(command: string, mode: "segment" | "pipe"): string[] | null {
+	const parts: string[] = [];
+	let current = "";
+	let quote: "'" | '"' | null = null;
+
+	for (let i = 0; i < command.length; i++) {
+		const ch = command[i];
+		const next = command[i + 1];
+
+		if (quote === "'") {
+			current += ch;
+			if (ch === "'") quote = null;
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === "\\" && next !== undefined) {
+				current += ch + next;
+				i++;
+				continue;
+			}
+			current += ch;
+			if (ch === '"') quote = null;
+			continue;
+		}
+
+		if (ch === "\\" && next !== undefined) {
+			current += ch + next;
+			i++;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			current += ch;
+			continue;
+		}
+
+		if (mode === "segment") {
+			if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+				const trimmed = current.trim();
+				if (trimmed) parts.push(trimmed);
+				current = "";
+				i++;
+				continue;
+			}
+			if (ch === ";" || ch === "\n" || ch === "\r") {
+				const trimmed = current.trim();
+				if (trimmed) parts.push(trimmed);
+				current = "";
+				continue;
+			}
+		} else if (ch === "|") {
+			const trimmed = current.trim();
+			if (trimmed) parts.push(trimmed);
+			current = "";
+			continue;
+		}
+
+		current += ch;
+	}
+
+	if (quote !== null) return null;
+	const trimmed = current.trim();
+	if (trimmed) parts.push(trimmed);
+	return parts;
 }
 
 /**
@@ -102,22 +212,26 @@ export function isReadOnlyShellCommand(command: string): boolean {
 	// Reject command substitutions that can hide arbitrary mutations.
 	if (/\$\(|`/.test(trimmed)) return false;
 
+	const unquoted = stripQuotedLiterals(trimmed);
+	if (unquoted === null) return false;
+
+	for (const pattern of REDIRECT_OR_PIPE_MUTATION_PATTERNS) {
+		if (pattern.test(unquoted)) return false;
+	}
+
 	for (const pattern of MUTATING_SHELL_PATTERNS) {
 		if (pattern.test(trimmed)) return false;
 	}
 
-	const segments = splitShellSegments(trimmed);
-	if (segments.length === 0) return false;
+	const segments = splitOutsideQuotes(trimmed, "segment");
+	if (!segments || segments.length === 0) return false;
 
 	for (const segment of segments) {
-		// Check each stage in a pipe chain.
-		const stages = segment
-			.split("|")
-			.map((s) => s.trim())
-			.filter(Boolean);
-		if (stages.length === 0) return false;
+		// Check each stage in a pipe chain (ignoring `|` inside quotes).
+		const stages = splitOutsideQuotes(segment, "pipe");
+		if (!stages || stages.length === 0) return false;
 		for (const stage of stages) {
-			// Allow simple env var assignment prefixes like FOO=bar cmd ... or $env:FOO=...
+			// Allow simple env var assignment prefixes like FOO=bar cmd ...
 			const cleaned = stage.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)+/, "").trim();
 			const allowed = READ_ONLY_COMMAND_PREFIXES.some((re) => re.test(cleaned));
 			if (!allowed) return false;

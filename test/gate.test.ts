@@ -10,10 +10,20 @@ describe("Gate & read-only shell checks", () => {
 		assert.equal(isReadOnlyShellCommand("rg 'foo' src | head -n 20"), true);
 		assert.equal(isReadOnlyShellCommand("Get-ChildItem src | Select-Object Name"), true);
 		assert.equal(isReadOnlyShellCommand("Get-Content README.md"), true);
+		// Quoted regex alternation, semicolons, and `>` inside grep/rg patterns
+		assert.equal(
+			isReadOnlyShellCommand(
+				'grep -c "test(" test/safe-path.test.mjs && grep -n "base2\\|NULL\\|TypeError" test/safe-path.test.mjs | head -40',
+			),
+			true,
+		);
+		assert.equal(isReadOnlyShellCommand('rg "a > b|c; d" src | head -n 10'), true);
 	});
 
 	it("blocks mutating shell commands in read-only mode", () => {
 		assert.equal(isReadOnlyShellCommand("echo hi > out.txt"), false);
+		assert.equal(isReadOnlyShellCommand('grep "ok" a.txt > out.txt'), false);
+		assert.equal(isReadOnlyShellCommand('grep "unclosed'), false);
 		assert.equal(isReadOnlyShellCommand("rm -rf dist"), false);
 		assert.equal(isReadOnlyShellCommand("git commit -m 'x'"), false);
 		assert.equal(isReadOnlyShellCommand("npm install lodash"), false);

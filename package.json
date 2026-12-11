@@ -1,6 +1,6 @@
 {
   "name": "pi-orchestrator",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Autonomous orchestration plugin for Pi: Main Planner, parallel Executor subagents, and Adversarial Reviewer / Gate",
   "type": "module",
   "license": "MIT",
