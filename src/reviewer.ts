@@ -1,5 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import type { AgentDefinition } from "./agents.ts";
 import {
 	buildArtifactReviewSystemPrompt,
 	buildArtifactReviewUserPrompt,
@@ -157,21 +158,23 @@ export async function runPlanAdversarialReview(params: {
 	model: Model<Api>;
 	effort: Effort;
 	config: OrchestratorConfig;
+	agentDefinition?: AgentDefinition;
 	signal?: AbortSignal;
 	onProgress?: (status: string) => void;
 }): Promise<ReviewResult> {
-	const { ctx, runId, submission, model, effort, config, signal, onProgress } = params;
+	const { ctx, runId, submission, model, effort, config, agentDefinition, signal, onProgress } = params;
 	const res = await runSubagent(ctx, {
 		role: "reviewer",
 		runId,
-		label: "Adversarial Reviewer (Plan)",
+		label: `Adversarial Reviewer (${agentDefinition?.name ?? "Plan"})`,
 		model,
 		effort,
-		systemPrompt: buildPlanReviewSystemPrompt(ctx.cwd),
+		systemPrompt: buildPlanReviewSystemPrompt(ctx.cwd, agentDefinition),
 		userPrompt: buildPlanReviewUserPrompt(submission),
-		maxTurns: config.maxTurnsPerReviewer,
+		maxTurns: agentDefinition?.maxTurns ?? config.maxTurnsPerReviewer,
 		maxToolCalls: Math.min(config.maxToolCallsPerTask, 16),
 		config,
+		agentDefinition,
 		signal,
 		onProgress,
 	});
@@ -203,21 +206,23 @@ export async function runArtifactAdversarialReview(params: {
 	model: Model<Api>;
 	effort: Effort;
 	config: OrchestratorConfig;
+	agentDefinition?: AgentDefinition;
 	signal?: AbortSignal;
 	onProgress?: (status: string) => void;
 }): Promise<ReviewResult> {
-	const { ctx, runId, plan, executors, attempt, extraNotes, model, effort, config, signal, onProgress } = params;
+	const { ctx, runId, plan, executors, attempt, extraNotes, model, effort, config, agentDefinition, signal, onProgress } = params;
 	const res = await runSubagent(ctx, {
 		role: "reviewer",
 		runId,
-		label: `Adversarial Reviewer (Audit #${attempt})`,
+		label: `Adversarial Reviewer (${agentDefinition?.name ?? `Audit #${attempt}`})`,
 		model,
 		effort,
-		systemPrompt: buildArtifactReviewSystemPrompt(ctx.cwd),
+		systemPrompt: buildArtifactReviewSystemPrompt(ctx.cwd, agentDefinition),
 		userPrompt: buildArtifactReviewUserPrompt({ plan, executors, attempt, extraNotes }),
-		maxTurns: config.maxTurnsPerReviewer,
+		maxTurns: agentDefinition?.maxTurns ?? config.maxTurnsPerReviewer,
 		maxToolCalls: Math.min(config.maxToolCallsPerTask, 20),
 		config,
+		agentDefinition,
 		signal,
 		onProgress,
 	});

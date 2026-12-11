@@ -6,6 +6,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { type AutocompleteItem, type AutocompleteProvider, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { AgentRegistry } from "./agents.ts";
 import { evaluateGate } from "./gate.ts";
 import { FileLocks } from "./locks.ts";
 import {
@@ -79,6 +80,9 @@ const reviewPlanSchema = Type.Object(
 		risks: Type.Optional(
 			Type.String({ description: "Known risks, edge cases, or security considerations." }),
 		),
+		reviewer: Type.Optional(
+			Type.String({ description: "Optional reviewer agent definition name (defaults to 'reviewer', e.g., 'security-auditor')." }),
+		),
 	},
 	{ additionalProperties: false },
 );
@@ -120,6 +124,9 @@ const dispatchSchema = Type.Object(
 				description: "Skip post-execution Adversarial Review (only allowed when requireArtifactReview is false).",
 			}),
 		),
+		reviewer: Type.Optional(
+			Type.String({ description: "Optional reviewer agent definition name (defaults to 'reviewer', e.g., 'security-auditor')." }),
+		),
 	},
 	{ additionalProperties: false },
 );
@@ -128,6 +135,9 @@ const reviewResultSchema = Type.Object(
 	{
 		plan_id: Type.Optional(Type.String({ description: "Optional plan ID to audit against." })),
 		focus: Type.Optional(Type.String({ description: "Specific security, correctness, or edge-case focus for the audit." })),
+		reviewer: Type.Optional(
+			Type.String({ description: "Optional reviewer agent definition name (defaults to 'reviewer', e.g., 'security-auditor')." }),
+		),
 	},
 	{ additionalProperties: false },
 );
@@ -164,6 +174,10 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 	const locks = new FileLocks();
 	const activeSubagentPhaseByCallId = new Map<string, "executor" | "reviewer">();
 	const virtualModels = new OrchestratorVirtualModelManager();
+	const agentRegistry = new AgentRegistry();
+
+	const loadAgents = (ctx: ExtensionContext, force = false) =>
+		agentRegistry.load(ctx.cwd, (msg) => ctx.ui.notify(msg, "warning"), force);
 
 	let runtimeOverride: Record<string, unknown> = {};
 	let modeOverride: ModeOverride = undefined;
@@ -249,6 +263,7 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 		const parts = prefix.trim().split(/\s+/).filter(Boolean);
 		const subcommands = [
 			{ value: "routing", label: "routing", description: "Open interactive /routing model & effort TUI" },
+			{ value: "agents", label: "agents", description: "List loaded bundled/user/project agent definitions" },
 			{ value: "executor", label: "executor <model|inherit> [effort]", description: "Configure Executor subagent model & effort" },
 			{ value: "subagent", label: "subagent <model|inherit> [effort]", description: "Alias for executor" },
 			{ value: "reviewer", label: "reviewer <model|inherit> [effort]", description: "Configure Adversarial Reviewer model & effort" },
@@ -339,6 +354,7 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 
 	pi.on("session_start", (_event, ctx) => {
 		restoreFromSession(ctx);
+		loadAgents(ctx, true);
 		attachAutocompleteGuard(ctx);
 	});
 
@@ -369,7 +385,8 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 		if (!isActive(ctx, cfg)) return;
 
 		const latestPlan = latestPlanId ? plans.get(latestPlanId) : undefined;
-		const sectionText = buildMainPlannerSection(cfg, latestPlan);
+		const loadedAgents = loadAgents(ctx);
+		const sectionText = buildMainPlannerSection(cfg, latestPlan, loadedAgents);
 		const sections = event.systemPromptOptions?.sections;
 		if (sections) {
 			sections["pi-orchestrator"] = sectionText;
@@ -416,10 +433,16 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 		parameters: reviewPlanSchema,
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			const cfg = getConfig();
+			loadAgents(ctx);
+			const reviewerDef = agentRegistry.find(params.reviewer ?? "reviewer", "reviewer") ?? agentRegistry.find("reviewer", "reviewer");
 			const physicalMain = virtualModels.resolvePhysicalMainModel(ctx, cfg);
 			const available = physicalModelsOnly(ctx.modelRegistry.getAvailable?.() ?? [physicalMain]);
-			const reviewerModel = resolveTargetModel(cfg.reviewerModel, physicalMain, available);
-			const reviewerEffort = resolveEffort(cfg.reviewerEffort, reviewerModel, pi.getThinkingLevel?.() ?? "high");
+			const reviewerModel = resolveTargetModel(reviewerDef?.model ?? cfg.reviewerModel, physicalMain, available);
+			const reviewerEffort = resolveEffort(
+				reviewerDef?.effort ?? cfg.reviewerEffort,
+				reviewerModel,
+				pi.getThinkingLevel?.() ?? "high",
+			);
 			const planId = generatePlanId();
 
 			const submission = {
@@ -445,6 +468,7 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 					model: reviewerModel,
 					effort: reviewerEffort,
 					config: cfg,
+					agentDefinition: reviewerDef,
 					signal,
 					onProgress: (text) =>
 						onUpdate?.({
@@ -516,6 +540,8 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			const startedAt = Date.now();
 			const cfg = getConfig();
+			loadAgents(ctx);
+			const reviewerDef = agentRegistry.find(params.reviewer ?? "reviewer", "reviewer") ?? agentRegistry.find("reviewer", "reviewer");
 			const physicalMain = virtualModels.resolvePhysicalMainModel(ctx, cfg);
 
 			// Enforce pre-plan approval gate
@@ -565,8 +591,8 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 
 			const available = physicalModelsOnly(ctx.modelRegistry.getAvailable?.() ?? [physicalMain]);
 			const defaultParentEffort = pi.getThinkingLevel?.() ?? "high";
-			const reviewerModel = resolveTargetModel(cfg.reviewerModel, physicalMain, available);
-			const reviewerEffort = resolveEffort(cfg.reviewerEffort, reviewerModel, defaultParentEffort);
+			const reviewerModel = resolveTargetModel(reviewerDef?.model ?? cfg.reviewerModel, physicalMain, available);
+			const reviewerEffort = resolveEffort(reviewerDef?.effort ?? cfg.reviewerEffort, reviewerModel, defaultParentEffort);
 
 			const taskSpecs: ExecutorTaskSpec[] = params.tasks.map((t) => ({
 				name: t.name,
@@ -607,8 +633,19 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 						taskSpecs,
 						cfg.maxParallelExecutors,
 						async (task, idx): Promise<ExecutorRunResult> => {
-							const execModel = resolveTargetModel(task.model ?? cfg.executorModel, physicalMain, available);
-							const execEffort = resolveEffort(task.effort ?? cfg.executorEffort, execModel, defaultParentEffort);
+							const execDef =
+								agentRegistry.find(task.specialist ?? "executor", "executor") ??
+								agentRegistry.find("executor", "executor");
+							const execModel = resolveTargetModel(
+								task.model ?? execDef?.model ?? cfg.executorModel,
+								physicalMain,
+								available,
+							);
+							const execEffort = resolveEffort(
+								task.effort ?? execDef?.effort ?? cfg.executorEffort,
+								execModel,
+								defaultParentEffort,
+							);
 							const runId = `exec-${attempt}-${idx}-${task.name}`;
 							const res = await runSubagent(ctx, {
 								role: "executor",
@@ -622,11 +659,13 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 									cwd: ctx.cwd,
 									platform: process.platform,
 									reviewFeedback: previousFeedback,
+									agentDefinition: execDef,
 								}),
 								userPrompt: buildExecutorUserPrompt(task, planRecord?.submission),
-								maxTurns: task.maxTurns ?? cfg.maxTurnsPerExecutor,
+								maxTurns: task.maxTurns ?? execDef?.maxTurns ?? cfg.maxTurnsPerExecutor,
 								maxToolCalls: cfg.maxToolCallsPerTask,
 								config: cfg,
+								agentDefinition: execDef,
 								locks,
 								signal,
 								onProgress: (status) => emitProgress(`[Attempt ${attempt}/${maxAttempts}] ${status}`),
@@ -680,6 +719,7 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 						model: reviewerModel,
 						effort: reviewerEffort,
 						config: cfg,
+						agentDefinition: reviewerDef,
 						signal,
 						onProgress: (status) => emitProgress(`[Attempt ${attempt}/${maxAttempts}] ${status}`),
 					});
@@ -775,10 +815,12 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 		parameters: reviewResultSchema,
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			const cfg = getConfig();
+			loadAgents(ctx);
+			const reviewerDef = agentRegistry.find(params.reviewer ?? "reviewer", "reviewer") ?? agentRegistry.find("reviewer", "reviewer");
 			const physicalMain = virtualModels.resolvePhysicalMainModel(ctx, cfg);
 			const available = physicalModelsOnly(ctx.modelRegistry.getAvailable?.() ?? [physicalMain]);
-			const reviewerModel = resolveTargetModel(cfg.reviewerModel, physicalMain, available);
-			const reviewerEffort = resolveEffort(cfg.reviewerEffort, reviewerModel, pi.getThinkingLevel?.() ?? "high");
+			const reviewerModel = resolveTargetModel(reviewerDef?.model ?? cfg.reviewerModel, physicalMain, available);
+			const reviewerEffort = resolveEffort(reviewerDef?.effort ?? cfg.reviewerEffort, reviewerModel, pi.getThinkingLevel?.() ?? "high");
 			const planRecord = params.plan_id ? plans.get(params.plan_id) : latestPlanId ? plans.get(latestPlanId) : undefined;
 
 			onUpdate?.({
@@ -798,6 +840,7 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 					model: reviewerModel,
 					effort: reviewerEffort,
 					config: cfg,
+					agentDefinition: reviewerDef,
 					signal,
 					onProgress: (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }),
 				});
@@ -1022,6 +1065,23 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 		}
 	}
 
+	async function showAgents(ctx: ExtensionCommandContext): Promise<void> {
+		const loaded = loadAgents(ctx, true);
+		if (loaded.length === 0) {
+			ctx.ui.notify("No agent definitions loaded.", "info");
+			return;
+		}
+		const lines = loaded.map((def) => {
+			const extras: string[] = [def.source];
+			if (def.model) extras.push(`model=${def.model}`);
+			if (def.effort) extras.push(`effort=${def.effort}`);
+			if (def.tools?.length) extras.push(`tools=${def.tools.join(",")}`);
+			if (def.disallowedTools?.length) extras.push(`no=${def.disallowedTools.join(",")}`);
+			return `  - [${def.role}] ${def.name} (${extras.join(", ")}) — ${def.description}\n    ${def.filePath}`;
+		});
+		ctx.ui.notify(`Loaded agents (${loaded.length}):\n${lines.join("\n")}`, "info");
+	}
+
 	async function showStatus(ctx: ExtensionCommandContext): Promise<void> {
 		const cfg = getConfig();
 		const active = isActive(ctx, cfg);
@@ -1211,6 +1271,10 @@ export default function piOrchestratorExtension(pi: ExtensionAPI): void {
 
 			if (sub === "routing" || sub === "route") {
 				await openRoutingTui(ctx);
+				return;
+			}
+			if (sub === "agents" || sub === "agent") {
+				await showAgents(ctx);
 				return;
 			}
 

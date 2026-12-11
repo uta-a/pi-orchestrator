@@ -1,12 +1,18 @@
+import { formatAgentsForPlannerPrompt, type AgentDefinition } from "./agents.ts";
 import type { OrchestratorConfig } from "./settings.ts";
 import type { ExecutorRunResult, ExecutorTaskSpec, PlanRecord, PlanSubmission, ReviewResult } from "./state.ts";
 
-export function buildMainPlannerSection(config: OrchestratorConfig, latestPlan?: PlanRecord): string {
+export function buildMainPlannerSection(
+	config: OrchestratorConfig,
+	latestPlan?: PlanRecord,
+	agents: readonly AgentDefinition[] = [],
+): string {
 	const executorLabel = config.executorModel ?? "inherit (main model)";
 	const reviewerLabel = config.reviewerModel ?? "inherit (main model)";
 	const planStatus = latestPlan
 		? `Latest plan: ${latestPlan.id} (${latestPlan.status.toUpperCase()} — ${latestPlan.submission.goal})`
 		: "Latest plan: none";
+	const agentsBlock = formatAgentsForPlannerPrompt(agents);
 
 	return [
 		"You are the Main Planner in pi-orchestrator (3-role autonomous orchestration: Main Planner × Executor Subagents × Adversarial Reviewer/Gate).",
@@ -35,6 +41,7 @@ export function buildMainPlannerSection(config: OrchestratorConfig, latestPlan?:
 		"",
 		`Active Config: executor=${executorLabel} (${config.executorEffort ?? "inherit"}), reviewer=${reviewerLabel} (${config.reviewerEffort ?? "inherit"}), maxParallel=${config.maxParallelExecutors}, requirePlanReview=${config.requirePlanReview}, requireArtifactReview=${config.requireArtifactReview}.`,
 		planStatus,
+		...(agentsBlock ? ["", agentsBlock] : []),
 	].join("\n");
 }
 
@@ -44,12 +51,14 @@ export function buildExecutorSystemPrompt(params: {
 	cwd: string;
 	platform: string;
 	reviewFeedback?: ReviewResult;
+	agentDefinition?: AgentDefinition;
 }): string {
-	const { task, plan, cwd, platform, reviewFeedback } = params;
+	const { task, plan, cwd, platform, reviewFeedback, agentDefinition } = params;
 	const lines: string[] = [
 		"You are an Executor / Specialist subagent spawned by pi-orchestrator.",
 		task.specialist ? `Specialist role: ${task.specialist}` : "Role: Implementation & Verification Executor",
 		`Workspace: ${cwd} (platform: ${platform})`,
+		...(agentDefinition?.prompt ? ["", `Agent Instructions (${agentDefinition.name}):`, agentDefinition.prompt] : []),
 		"",
 		"Responsibilities:",
 		"- Carry out the assigned task accurately using your available tools (file edits, shell/PowerShell commands, MCP tools, etc.).",
@@ -105,10 +114,11 @@ export function buildExecutorUserPrompt(task: ExecutorTaskSpec, plan?: PlanSubmi
 	return parts.join("\n");
 }
 
-export function buildPlanReviewSystemPrompt(cwd: string): string {
+export function buildPlanReviewSystemPrompt(cwd: string, agentDefinition?: AgentDefinition): string {
 	return [
 		"You are the Adversarial Reviewer & Security Auditor in pi-orchestrator.",
 		`Workspace: ${cwd}`,
+		...(agentDefinition?.prompt ? ["", `Reviewer Profile (${agentDefinition.name}):`, agentDefinition.prompt] : []),
 		"",
 		"Your job is to critically review a proposed implementation plan BEFORE any code is modified.",
 		"Be skeptical, thorough, and constructive — do NOT rubber-stamp plans, and do NOT reject for trivial stylistic preferences.",
@@ -160,10 +170,11 @@ export function buildPlanReviewUserPrompt(submission: PlanSubmission): string {
 	return lines.join("\n");
 }
 
-export function buildArtifactReviewSystemPrompt(cwd: string): string {
+export function buildArtifactReviewSystemPrompt(cwd: string, agentDefinition?: AgentDefinition): string {
 	return [
 		"You are the Adversarial Reviewer & Security Auditor in pi-orchestrator.",
 		`Workspace: ${cwd}`,
+		...(agentDefinition?.prompt ? ["", `Reviewer Profile (${agentDefinition.name}):`, agentDefinition.prompt] : []),
 		"",
 		"Your job is to independently audit the work performed by Executor subagents AFTER execution.",
 		"NEVER blindly trust the Executor's self-report. Use your read-only tools (read, grep, ls, read-only git diff/status) to inspect the actual modified files and verify claims.",

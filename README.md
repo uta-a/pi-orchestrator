@@ -66,11 +66,39 @@ Pi の `/model` 一覧に `Orchestrator(<model>) [orchestrator]`（例: `Orchest
 /orchestrator planner opencode-go/glm-5.3-flash
 /orchestrator planner auto
 
-# 状態確認・対話メニュー・手動 ON/OFF
+# 状態確認・エージェント定義一覧・対話メニュー・手動 ON/OFF
 /orchestrator status
+/orchestrator agents
 /orchestrator config
 /orchestrator on | off | auto
 ```
+
+## 同梱・カスタム `agents/*.md` 定義
+
+プラグインの [agents/](agents/) に標準エージェント定義を同梱しており、以下の優先順位（後ろが優先）で自動読み込みします：
+
+1. パッケージ同梱 `agents/*.md`（`executor`, `reviewer`, `security-auditor`, `test-engineer`, `researcher`）
+2. ユーザー定義 `~/.claude/agents/*.md` → `~/.pi/agent/agents/*.md`
+3. プロジェクト定義 `<cwd>/.claude/agents/*.md` → `<cwd>/.pi/agents/*.md`
+
+読み込み状況は `/orchestrator agents` で確認できます。カスタム定義の例：
+
+```markdown
+---
+name: docs-writer
+role: executor
+description: Technical documentation specialist
+tools: Read, Grep, Glob, Edit, Write
+model: inherit
+effort: low
+maxTurns: 12
+---
+Focus on clear, accurate technical documentation matching the codebase.
+```
+
+- `role`: `executor` または `reviewer`（省略時は名前に `review` / `audit` を含めば `reviewer`、それ以外は `executor`）
+- `model` / `effort`: 省略（または `inherit`）時は `/routing` の設定に従います
+- `role: reviewer` のエージェントには、Markdown の `tools` 記載にかかわらず物理 Adversarial Gate による読み取り専用制約が常に適用されます
 
 指定可能な Effort: `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `inherit`
 

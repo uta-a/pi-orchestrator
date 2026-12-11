@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Api, Message, Model, SimpleStreamOptions, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { filterToolsForDefinition, type AgentDefinition } from "./agents.ts";
 import { evaluateGate } from "./gate.ts";
 import { extractMutationPath, type FileLocks } from "./locks.ts";
 import type { OrchestratorConfig } from "./settings.ts";
@@ -28,6 +29,7 @@ export interface SubagentRunOptions {
 	maxTurns: number;
 	maxToolCalls: number;
 	config: OrchestratorConfig;
+	agentDefinition?: AgentDefinition;
 	locks?: FileLocks;
 	signal?: AbortSignal;
 	onProgress?: (statusText: string) => void;
@@ -64,8 +66,9 @@ export function selectRoleTools(
 	allTools: readonly AgentTool[],
 	role: Exclude<AgentRole, "main">,
 	config: OrchestratorConfig,
+	agentDefinition?: AgentDefinition,
 ): AgentTool[] {
-	return allTools.filter((tool) => {
+	const base = allTools.filter((tool) => {
 		if (ORCHESTRATOR_TOOL_NAMES.has(tool.name)) return false;
 		if (/ask_user|questionnaire/i.test(tool.name)) return false;
 
@@ -84,6 +87,7 @@ export function selectRoleTools(
 		}
 		return true;
 	});
+	return filterToolsForDefinition(base, agentDefinition);
 }
 
 export async function runSubagent(ctx: ExtensionToolContext, options: SubagentRunOptions): Promise<SubagentRunOutput> {
@@ -93,7 +97,7 @@ export async function runSubagent(ctx: ExtensionToolContext, options: SubagentRu
 	const mutatedSet = new Set<string>();
 	const sessionId = `pi-orchestrator-${options.role}-${randomUUID()}`;
 
-	const tools = selectRoleTools(ctx.tools, options.role, options.config);
+	const tools = selectRoleTools(ctx.tools, options.role, options.config, options.agentDefinition);
 	const allowedToolNames = new Set(tools.map((t) => t.name));
 
 	const messages: Message[] = [

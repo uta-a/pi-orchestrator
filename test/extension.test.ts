@@ -295,4 +295,50 @@ describe("pi-orchestrator virtual model & end-to-end flow", () => {
 		assert.ok(labels.includes("high"));
 		assert.ok(labels.includes("inherit"));
 	});
+
+	it("injects bundled agent definitions into Planner prompt, Specialist executor, and Security Auditor reviewer", async () => {
+		const h = createHarness({
+			config: { requirePlanReview: false, requireArtifactReview: true, autoFixRetries: 0 },
+			onStream(call) {
+				const sys = call.messages[0]?.role === "system" ? String(call.messages[0].content) : "";
+				if (sys.includes("Security Auditor")) {
+					return textReply(
+						'```json\n{"verdict":"PASS","summary":"No security issues.","findings":[],"requiredChanges":[]}\n```',
+					);
+				}
+				assert.ok(sys.includes("Read-Only Codebase Researcher"));
+				const sysMsg = call.messages[0] as { toolsAdded?: Array<{ name: string }> };
+				const toolNames = (sysMsg.toolsAdded ?? []).map((t) => t.name);
+				assert.equal(toolNames.includes("edit"), false);
+				assert.equal(toolNames.includes("write"), false);
+				assert.equal(toolNames.includes("read"), true);
+				return textReply("Research findings complete.");
+			},
+		});
+
+		h.events.get("session_start")!({ type: "session_start", reason: "startup" }, h.ctx);
+		const vmDef = h.virtualModels.get("orchestrator/Orchestrator(glm-5.3-flash)")!;
+		await h.pi.setModel(makeVirtualModelEntry(vmDef));
+
+		const sections: Record<string, string> = {};
+		h.events.get("before_agent_start")!(
+			{ systemPrompt: "BASE", systemPromptOptions: { sections } },
+			h.ctx,
+		);
+		assert.ok(sections["pi-orchestrator"]?.includes("test-engineer"));
+		assert.ok(sections["pi-orchestrator"]?.includes("researcher"));
+		assert.ok(sections["pi-orchestrator"]?.includes("security-auditor"));
+
+		const res = await h.callTool("orchestrator_dispatch", {
+			tasks: [{ name: "investigate", specialist: "researcher", instruction: "Inspect auth flow" }],
+			reviewer: "security-auditor",
+		});
+		const details = res.details as DispatchDetails;
+		assert.equal(details.finalStatus, "passed");
+
+		await h.runCommand("agents");
+		const notice = h.notices.at(-1)?.text ?? "";
+		assert.ok(notice.includes("Loaded agents"));
+		assert.ok(notice.includes("security-auditor"));
+	});
 });
