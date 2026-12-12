@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0] - 2026-12-12
+
+### Changed
+- デフォルトのターン数上限を Executor は 20 → 40、Reviewer は 10 → 20 に引き上げ。ツール呼び出し上限（`maxToolCallsPerTask`）は 24 → 100 回に変更
+- 計画レビューと成果物レビューの固定上限（それぞれ 16 回、20 回）を撤廃し、どちらも `maxToolCallsPerTask` に従うように変更
+- 設定可能な最大値を Executor 200 ターン、Reviewer 100 ターン、ツール呼び出し 500 回に拡張。`orchestrator_dispatch` のタスク別 `max_turns` も最大 200 に変更
+
 ## [0.2.1] - 2026-12-11
 
 ### Fixed
